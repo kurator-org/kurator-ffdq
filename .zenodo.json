@@ -7,11 +7,12 @@
       "orcid": "0000-0002-3673-444X"
     },
     {
-      "name": "Lowery, David"
+      "name": "Lowery, David",
+      "affiliation": "Museum of Comparative Zoology, Harvard University; University of Massachusetts, Boston"
     },
     {
       "name": "Morris, Robert A.",
-      "affiliation": "University of Massachusetts Boston; Harvard University Herbaria"
+      "affiliation": "University of Massachusetts, Boston; Harvard University Herbaria"
     }
   ],
   "license": "Apache-2.0"
