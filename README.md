@@ -2,7 +2,9 @@
 
 A library that provides support for using the TDWG BDQ bdqffdq: framework for making data quality assertions.
 
-[![DOI](https://zenodo.org/badge/72672241.svg)](https://zenodo.org/badge/latestdoi/72672241)
+DOI: 10.5281/zenodo.597630
+
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.597630.svg)](https://doi.org/10.5281/zenodo.597630)
 
 The core of the library provides a set of model classes for serializing/deserializing Java Bean representations of FFDQ (bdqffdq: in the TDWG BDQ (draft) Standard) concepts to/from rdf in a number of formats. These model classes are located under the `org.datakurator.ffdq.model` packages.
 
