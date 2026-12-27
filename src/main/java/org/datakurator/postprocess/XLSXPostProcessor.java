@@ -76,7 +76,7 @@ public class XLSXPostProcessor {
     private SXSSFWorkbook workbook;
     private final Map<String, CellStyle> styles = new HashMap<>();
 
-    /** Ordered list of field names, derived from the first data resource and sorted for determinism. */
+    /** Sorted field names shared by all sheets, including fields introduced by amendments. */
     private List<String> fields;
 
     private int measuresSheetRowNum = 1;
@@ -218,9 +218,21 @@ public class XLSXPostProcessor {
                     "No data resources found in the model. The report contains no records to process.");
         }
 
-        // Derive a deterministic, sorted field list from the first data resource
-        fields = new ArrayList<>(dataResources.get(0).asMap().keySet());
-        Collections.sort(fields);
+        // Streaming sheets need their headers before the first row. A field missing from the
+        // input (e.g. year derived from eventDate) may appear only in the proposed changes.
+        Set<String> fieldNames = new TreeSet<>();
+        Map<DataResource, List<AmendmentRow>> amendmentsByRecord = new HashMap<>();
+        for (DataResource record : dataResources) {
+            fieldNames.addAll(record.asMap().keySet());
+            List<AmendmentRow> rows = new ArrayList<>();
+            for (Response response : model.findAssertionsForDataResource(record, AmendmentResponse.class)) {
+                AmendmentRow row = amendmentRow((AmendmentResponse) response);
+                fieldNames.addAll(row.values().keySet());
+                rows.add(row);
+            }
+            amendmentsByRecord.put(record, rows);
+        }
+        fields = new ArrayList<>(fieldNames);
 
         // Create sheets
         Sheet initialValuesSheet = createInitialValuesSheet(dataResources);
@@ -233,7 +245,7 @@ public class XLSXPostProcessor {
         for (DataResource dataResource : dataResources) {
             List<Response> measures    = model.findAssertionsForDataResource(dataResource, MeasurementResponse.class);
             List<Response> validations = model.findAssertionsForDataResource(dataResource, ValidationResponse.class);
-            List<Response> amendments  = model.findAssertionsForDataResource(dataResource, AmendmentResponse.class);
+            List<AmendmentRow> amendments = amendmentsByRecord.remove(dataResource);
             List<Response> issues      = model.findAssertionsForDataResource(dataResource, IssueResponse.class);
 
             initMeasuresSheet(measuresSheet, measures, dataResource);
@@ -534,8 +546,41 @@ public class XLSXPostProcessor {
         return amendmentsSheet;
     }
 
+    /** Keep just the cell data so that discovering columns and writing rows use the same values. */
+    private record AmendmentRow(String test, String status, String comment, List<String> actedUpon,
+                                Map<String, String> values) { }
+
+    private AmendmentRow amendmentRow(AmendmentResponse amendment) {
+        Specification specification = amendment.getSpecification();
+        Result result = amendment.getResult();
+        ResultState state = result != null ? result.getState() : null;
+        Entity entity = result != null ? result.getEntity() : null;
+
+        Map<String, String> values = Collections.emptyMap();
+        if (entity != null && entity.getValue() instanceof Map<?, ?> changes) {
+            // Proposed changes from the JSON of bdqffdq:hasResponseResultValue.
+            values = new HashMap<>();
+            for (Map.Entry<?, ?> e : changes.entrySet()) {
+                values.put(localNameFromKey(String.valueOf(e.getKey())), Objects.toString(e.getValue(), null));
+            }
+        } else if (entity != null && entity.getValue() instanceof URI uri) {
+            // Reports written before 4.0.0 store amended values in a separate data resource.
+            try {
+                DataResource amended = model.findDataResource(uri);
+                if (amended != null) {
+                    values = amended.asMap();
+                }
+            } catch (Exception e) {
+                logger.warn("Could not retrieve amended data resource for URI: " + uri, e);
+            }
+        }
+        return new AmendmentRow(specification != null ? specification.getLabel() : "",
+                state != null ? state.getLabel() : "", result != null ? result.getComment() : "",
+                fieldsFromAmendmentContext(amendment.getEnhancement()), values);
+    }
+
     private void initAmendmentsSheet(Sheet amendmentsSheet, Sheet finalValuesSheet,
-            List<Response> amendments, DataResource dataResource) {
+            List<AmendmentRow> amendments, DataResource dataResource) {
 
         // finalValues preserves the insertion order of `fields` for deterministic column output
         Map<String, ValidationState> finalValues = new LinkedHashMap<>();
@@ -549,41 +594,14 @@ public class XLSXPostProcessor {
 
         List<String> allFlags = new ArrayList<>();
 
-        for (Response response : amendments) {
-            AmendmentResponse amendment = (AmendmentResponse) response;
+        for (AmendmentRow amendment : amendments) {
             String recordId = dataResource.getRecordId();
 
             Row amendmentsRow = amendmentsSheet.createRow(amendmentsSheetRowNum++);
 
-            Specification specification = amendment.getSpecification();
-            String test = specification != null ? specification.getLabel() : "";
-
-            Result result = amendment.getResult();
-            ResultState state  = result != null ? result.getState()  : null;
-            Entity    entity   = result != null ? result.getEntity() : null;
-
-            Map<String, String> amendedValues = new HashMap<>();
-            if (entity != null && entity.getValue() instanceof Map) {
-                // the proposed changes, keyed by Information Element (e.g. dwc:eventDate), from the
-                // JSON of bdqffdq:hasResponseResultValue
-                for (Map.Entry<?, ?> e : ((Map<?, ?>) entity.getValue()).entrySet()) {
-                    amendedValues.put(localNameFromKey(String.valueOf(e.getKey())), e.getValue() == null ? null : String.valueOf(e.getValue()));
-                }
-            } else if (entity != null && entity.getValue() instanceof URI) {
-                // reports written before 4.0.0: the amended values are a separate data resource
-                URI uri = (URI) entity.getValue();
-                try {
-                    DataResource amended = model.findDataResource(uri);
-                    if (amended != null) {
-                        amendedValues = amended.asMap();
-                    }
-                } catch (Exception e) {
-                    logger.warn("Could not retrieve amended data resource for URI: " + uri, e);
-                }
-            }
-
-            String status  = state  != null ? state.getLabel()  : "";
-            String comment = result != null ? result.getComment() : "";
+            String test = amendment.test();
+            String status = amendment.status();
+            Map<String, String> amendedValues = amendment.values();
 
             if (!status.equals("NO_CHANGE")) {
                 allFlags.add(test + "_" + status);
@@ -592,9 +610,7 @@ public class XLSXPostProcessor {
             amendmentsRow.createCell(0).setCellValue(recordId);
             amendmentsRow.createCell(1).setCellValue(test);
             amendmentsRow.createCell(2).setCellValue(status);
-            amendmentsRow.createCell(3).setCellValue(comment != null ? comment : "");
-
-            List<String> actedUpon = fieldsFromAmendmentContext(amendment.getEnhancement());
+            amendmentsRow.createCell(3).setCellValue(nullToEmpty(amendment.comment()));
 
             for (int i = 0; i < fields.size(); i++) {
                 String field = fields.get(i);
@@ -614,7 +630,7 @@ public class XLSXPostProcessor {
                         vs.setValue(nullToEmpty(amendedValues.get(field)));
                         vs.setStatus(status);
                     }
-                } else if (actedUpon.contains(field)) {
+                } else if (amendment.actedUpon().contains(field)) {
                     cell.setCellValue(nullToEmpty(prevValues.get(field)));
                     CellStyle cs = safeStyle(status);
                     if (cs != null) {
