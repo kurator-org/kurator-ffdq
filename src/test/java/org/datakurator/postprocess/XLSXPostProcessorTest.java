@@ -24,6 +24,7 @@ import org.datakurator.ffdq.rdf.FFDQModel;
 import org.eclipse.rdf4j.rio.RDFFormat;
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -318,6 +319,52 @@ public class XLSXPostProcessorTest {
             Row amendmentDataRow = amendmentsSheet.getRow(1);
             String amendmentStatus = amendmentDataRow.getCell(2).getStringCellValue();
             assertEquals(ResultState.NOT_AMENDED.getLabel(), amendmentStatus);
+        }
+    }
+
+    @Test
+    public void testPostprocess_amendmentAddsMissingDateFields() throws Exception {
+        FFDQModel model = new FFDQModel();
+        DataResource record = new DataResource(model.getVocab(),
+                Map.of("occurrenceID", "TEST-1", "eventDate", "2024-02-09"));
+        model.load(record.asModel());
+
+        Entity proposal = new Entity();
+        proposal.setValue(Map.of("dwc:year", "2024", "http://rs.tdwg.org/dwc/terms/month", "02", "day", "09"));
+        Result result = new Result();
+        result.setState(ResultState.FILLED_IN);
+        result.setEntity(proposal);
+        AmendmentResponse amendment = new AmendmentResponse();
+        amendment.setDataResource(record.getURI());
+        amendment.setResult(result);
+        model.save(amendment);
+
+        // Round-trip the report so the proposed values are read from the JSON literal.
+        ByteArrayOutputStream report = new ByteArrayOutputStream();
+        model.write(RDFFormat.TURTLE, report, false);
+        FFDQModel reloaded = new FFDQModel();
+        reloaded.load(new ByteArrayInputStream(report.toByteArray()), RDFFormat.TURTLE);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        new XLSXPostProcessor(reloaded).postprocess(output);
+
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(output.toByteArray()))) {
+            Sheet initial = wb.getSheet("Initial Values");
+            Sheet amendments = wb.getSheet("Amendments");
+            Sheet updated = wb.getSheet("Final Values");
+            String[] fields = {"day", "eventDate", "month", "occurrenceID", "year"};
+            String[] values = {"09", "2024-02-09", "02", "TEST-1", "2024"};
+            for (int i = 0; i < fields.length; i++) {
+                assertEquals(fields[i], initial.getRow(0).getCell(i).getStringCellValue());
+                assertEquals(fields[i], amendments.getRow(0).getCell(i + 4).getStringCellValue());
+                assertEquals(fields[i], updated.getRow(0).getCell(i).getStringCellValue());
+                assertEquals(values[i], updated.getRow(1).getCell(i).getStringCellValue());
+            }
+            for (int i : new int[] {0, 2, 4}) {
+                assertEquals("", initial.getRow(1).getCell(i).getStringCellValue());
+                assertEquals("was: EMPTY changed to: " + values[i],
+                        amendments.getRow(1).getCell(i + 4).getStringCellValue());
+            }
+            assertEquals("Flags", updated.getRow(0).getCell(fields.length).getStringCellValue());
         }
     }
 
